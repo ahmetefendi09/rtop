@@ -1,3 +1,4 @@
+mod fb;
 mod draw;
 mod sys;
 mod theme;
@@ -379,6 +380,18 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    let force_fb = std::env::args().any(|a| a == "--fb");
+    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("DISPLAY").is_some();
+
+    if force_fb || !has_display {
+        if let Err(e) = fb::run(force_fb) {
+            eprintln!("rtop: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let event_loop = EventLoop::new().expect("Event loop baslatilamadi");
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Uygulama hatasi");
