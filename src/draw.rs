@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::sys::{humanize, SortMode, SysStats};
-use crate::theme::{self, Gradients};
+use crate::theme::Gradients;
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 use std::collections::VecDeque;
 
@@ -95,7 +95,7 @@ impl<'a> Grid<'a> {
     }
 
     fn clear(&mut self) {
-        self.buf.fill(theme::MAIN_BG);
+        self.buf.fill(crate::theme::p().main_bg);
     }
 
     #[inline]
@@ -177,6 +177,27 @@ impl<'a> Grid<'a> {
         if ch == ' ' {
             return;
         }
+        if ch == '°' {
+            let cx = x as f32 + self.cw as f32 * 0.5;
+            let cy = y as f32 + self.ch as f32 * 0.28;
+            let r = (self.cw as f32 * 0.22).clamp(1.6, 2.4);
+            let x0 = (cx - r - 1.5).floor() as i32;
+            let x1 = (cx + r + 1.5).ceil() as i32;
+            let y0 = (cy - r - 1.5).floor() as i32;
+            let y1 = (cy + r + 1.5).ceil() as i32;
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let dx = px as f32 - cx;
+                    let dy = py as f32 - cy;
+                    let diff = ((dx * dx + dy * dy).sqrt() - r).abs();
+                    if diff < 0.9 {
+                        let alpha = ((1.0 - diff / 0.9) * 255.0).round() as u8;
+                        self.blend(px, py, fg, alpha);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(raster) = get_raster(ch, FontWeight::Regular, FONT_H) {
             for (ry, rrow) in raster.raster().iter().enumerate() {
                 for (rx, &alpha) in rrow.iter().enumerate() {
@@ -212,7 +233,7 @@ impl<'a> Grid<'a> {
         let Some((x, y)) = self.cell_xy(col, row) else {
             return;
         };
-        self.rect_px(x, y, self.cw, self.ch, theme::MAIN_BG);
+        self.rect_px(x, y, self.cw, self.ch, crate::theme::p().main_bg);
         let mx = x + self.cw / 2;
         let my = y + self.ch / 2;
         let rx = x + self.cw;
@@ -221,33 +242,81 @@ impl<'a> Grid<'a> {
         match g {
             BoxGlyph::H => self.rect_px(x, my, self.cw, 1, fg),
             BoxGlyph::V => self.rect_px(mx, y, 1, self.ch, fg),
-            BoxGlyph::TL => {
-                self.rect_px(mx + 2, my, rx - (mx + 2), 1, fg);
-                self.rect_px(mx, my + 2, 1, by - (my + 2), fg);
-                self.px(mx + 1, my + 1, fg);
-                self.px(mx + 1, my, fg);
-                self.px(mx, my + 1, fg);
-            }
-            BoxGlyph::TR => {
-                self.rect_px(x, my, (mx - 1) - x, 1, fg);
-                self.rect_px(mx, my + 2, 1, by - (my + 2), fg);
-                self.px(mx - 1, my + 1, fg);
-                self.px(mx - 1, my, fg);
-                self.px(mx, my + 1, fg);
-            }
-            BoxGlyph::BL => {
-                self.rect_px(mx + 2, my, rx - (mx + 2), 1, fg);
-                self.rect_px(mx, y, 1, (my - 1) - y, fg);
-                self.px(mx + 1, my - 1, fg);
-                self.px(mx + 1, my, fg);
-                self.px(mx, my - 1, fg);
-            }
-            BoxGlyph::BR => {
-                self.rect_px(x, my, (mx - 1) - x, 1, fg);
-                self.rect_px(mx, y, 1, (my - 1) - y, fg);
-                self.px(mx - 1, my - 1, fg);
-                self.px(mx - 1, my, fg);
-                self.px(mx, my - 1, fg);
+            BoxGlyph::TL | BoxGlyph::TR | BoxGlyph::BL | BoxGlyph::BR => {
+                if !crate::theme::p().rounded_corners {
+                    match g {
+                        BoxGlyph::TL => {
+                            self.rect_px(mx, my, rx - mx, 1, fg);
+                            self.rect_px(mx, my, 1, by - my, fg);
+                        }
+                        BoxGlyph::TR => {
+                            self.rect_px(x, my, (mx - x) + 1, 1, fg);
+                            self.rect_px(mx, my, 1, by - my, fg);
+                        }
+                        BoxGlyph::BL => {
+                            self.rect_px(mx, my, rx - mx, 1, fg);
+                            self.rect_px(mx, y, 1, (my - y) + 1, fg);
+                        }
+                        BoxGlyph::BR => {
+                            self.rect_px(x, my, (mx - x) + 1, 1, fg);
+                            self.rect_px(mx, y, 1, (my - y) + 1, fg);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let r = ((self.cw / 2) - 1).min((self.ch / 2) - 1).clamp(2, 4);
+                    let rf = r as f32;
+                    let (cx, cy, x0, x1, y0, y1) = match g {
+                        BoxGlyph::TL => {
+                            if rx > mx + r + 1 {
+                                self.rect_px(mx + r + 1, my, rx - (mx + r + 1), 1, fg);
+                            }
+                            if by > my + r + 1 {
+                                self.rect_px(mx, my + r + 1, 1, by - (my + r + 1), fg);
+                            }
+                            (mx + r, my + r, mx, mx + r, my, my + r)
+                        }
+                        BoxGlyph::TR => {
+                            if mx - r > x {
+                                self.rect_px(x, my, (mx - r) - x, 1, fg);
+                            }
+                            if by > my + r + 1 {
+                                self.rect_px(mx, my + r + 1, 1, by - (my + r + 1), fg);
+                            }
+                            (mx - r, my + r, mx - r, mx, my, my + r)
+                        }
+                        BoxGlyph::BL => {
+                            if rx > mx + r + 1 {
+                                self.rect_px(mx + r + 1, my, rx - (mx + r + 1), 1, fg);
+                            }
+                            if my - r > y {
+                                self.rect_px(mx, y, 1, (my - r) - y, fg);
+                            }
+                            (mx + r, my - r, mx, mx + r, my - r, my)
+                        }
+                        BoxGlyph::BR => {
+                            if mx - r > x {
+                                self.rect_px(x, my, (mx - r) - x, 1, fg);
+                            }
+                            if my - r > y {
+                                self.rect_px(mx, y, 1, (my - r) - y, fg);
+                            }
+                            (mx - r, my - r, mx - r, mx, my - r, my)
+                        }
+                        _ => unreachable!(),
+                    };
+                    for py in y0..=y1 {
+                        for px in x0..=x1 {
+                            let dx = (px - cx) as f32;
+                            let dy = (py - cy) as f32;
+                            let diff = ((dx * dx + dy * dy).sqrt() - rf).abs();
+                            if diff < 1.0 {
+                                let alpha = ((1.0 - diff) * 255.0).round() as u8;
+                                self.blend(px, py, fg, alpha);
+                            }
+                        }
+                    }
+                }
             }
             BoxGlyph::TitleL => {
                 self.rect_px(x, my, (mx - x) + 1, 1, fg);
@@ -288,7 +357,7 @@ impl<'a> Grid<'a> {
         let Some((x, y)) = self.cell_xy(col, row) else {
             return;
         };
-        self.rect_px(x, y, self.cw, self.ch, theme::MAIN_BG);
+        self.rect_px(x, y, self.cw, self.ch, crate::theme::p().main_bg);
         let bits: [u8; 5] = match num {
             1 => [0b010, 0b110, 0b010, 0b010, 0b111],
             2 => [0b110, 0b001, 0b010, 0b100, 0b111],
@@ -396,8 +465,8 @@ impl<'a> Grid<'a> {
 
         if bg_dots {
             // btop graph_bg = "⣀" (en alttaki 2 nokta, inactive_fg)
-            self.rect_px(lx, ys[3], 2, 2, theme::INACTIVE_FG);
-            self.rect_px(rx, ys[3], 2, 2, theme::INACTIVE_FG);
+            self.rect_px(lx, ys[3], 2, 2, crate::theme::p().inactive_fg);
+            self.rect_px(rx, ys[3], 2, 2, crate::theme::p().inactive_fg);
         }
 
         let ll = left_lvl.clamp(0, 4);
@@ -430,7 +499,7 @@ impl<'a> Grid<'a> {
             return;
         }
         if fill {
-            self.fill_cells(x + 1, y + 1, w - 2, h - 2, theme::MAIN_BG);
+            self.fill_cells(x + 1, y + 1, w - 2, h - 2, crate::theme::p().main_bg);
         }
         for c in (x + 1)..(x + w - 1) {
             self.put_box(c, y, BoxGlyph::H, line_col);
@@ -450,10 +519,10 @@ impl<'a> Grid<'a> {
             self.put_box(cx, y, BoxGlyph::TitleL, line_col);
             cx += 1;
             if num > 0 {
-                self.put_superscript(cx, y, num, theme::HI_FG);
+                self.put_superscript(cx, y, num, crate::theme::p().hi_fg);
                 cx += 1;
             }
-            cx = self.put_str(cx, y, title, theme::TITLE, Some(theme::MAIN_BG), true);
+            cx = self.put_str(cx, y, title, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             self.put_box(cx, y, BoxGlyph::TitleR, line_col);
         }
 
@@ -461,7 +530,7 @@ impl<'a> Grid<'a> {
             let mut cx = x + 2;
             self.put_box(cx, y + h - 1, BoxGlyph::TitleLD, line_col);
             cx += 1;
-            cx = self.put_str(cx, y + h - 1, title2, theme::TITLE, Some(theme::MAIN_BG), true);
+            cx = self.put_str(cx, y + h - 1, title2, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             self.put_box(cx, y + h - 1, BoxGlyph::TitleRD, line_col);
         }
     }
@@ -478,9 +547,9 @@ impl<'a> Grid<'a> {
                 let gi = if invert { 100 - pct } else { pct }.clamp(0, 100) as usize;
                 grad[gi]
             } else {
-                theme::METER_BG
+                crate::theme::p().meter_bg
             };
-            self.put_sym(x + i - 1, y, Sym::Meter, col, Some(theme::MAIN_BG));
+            self.put_sym(x + i - 1, y, Sym::Meter, col, Some(crate::theme::p().main_bg));
         }
     }
 
@@ -504,28 +573,35 @@ impl<'a> Grid<'a> {
         let len = data.len();
         let mod_v: f32 = if height == 1 { 0.3 } else { 0.1 };
 
-        let sample = |slot: usize| -> f32 {
-            // Saga hizali ornek okuyucu
+        let sample = |slot: usize| -> Option<f32> {
+            // Saga hizali ornek okuyucu (henuz veri olmayan sol kisim bos kalir)
             if len >= need {
-                data[len - need + slot]
+                Some(data[len - need + slot])
             } else {
                 let pad = need - len;
                 if slot < pad {
-                    0.0
+                    None
                 } else {
-                    data[slot - pad]
+                    Some(data[slot - pad])
                 }
             }
         };
 
         for c in 0..(width as usize) {
-            let v0 = sample(c * 2).clamp(0.0, 100.0);
-            let v1 = sample(c * 2 + 1).clamp(0.0, 100.0);
+            let s0 = sample(c * 2).map(|v| v.clamp(0.0, 100.0));
+            let s1 = sample(c * 2 + 1).map(|v| v.clamp(0.0, 100.0));
+
+            if s0.is_none() && s1.is_none() {
+                if height == 1 && bg_dots {
+                    self.put_braille(x + c as i32, y, 0, 0, invert, grad[0], true);
+                }
+                continue;
+            }
 
             if height == 1 {
-                let l0 = quantize(v0, 0.0, 100.0, mod_v, if no_zero { 1 } else { 0 });
-                let l1 = quantize(v1, 0.0, 100.0, mod_v, if no_zero { 1 } else { 0 });
-                let gi = v0.max(v1).round().clamp(0.0, 100.0) as usize;
+                let l0 = s0.map_or(0, |v| quantize(v, 0.0, 100.0, mod_v, if no_zero { 1 } else { 0 }));
+                let l1 = s1.map_or(0, |v| quantize(v, 0.0, 100.0, mod_v, if no_zero { 1 } else { 0 }));
+                let gi = s0.unwrap_or(0.0).max(s1.unwrap_or(0.0)).round().clamp(0.0, 100.0) as usize;
                 self.put_braille(x + c as i32, y, l0, l1, invert, grad[gi], bg_dots);
             } else {
                 for row_i in 0..height {
@@ -533,8 +609,11 @@ impl<'a> Grid<'a> {
                     let cur_high = (100.0 * (height - horizon) as f32 / height as f32).round();
                     let cur_low = (100.0 * (height - (horizon + 1)) as f32 / height as f32).round();
                     let cmin = if no_zero && horizon == height - 1 { 1 } else { 0 };
-                    let l0 = quantize(v0, cur_low, cur_high, mod_v, cmin);
-                    let l1 = quantize(v1, cur_low, cur_high, mod_v, cmin);
+                    let l0 = s0.map_or(0, |v| quantize(v, cur_low, cur_high, mod_v, cmin));
+                    let l1 = s1.map_or(0, |v| quantize(v, cur_low, cur_high, mod_v, cmin));
+                    if l0 == 0 && l1 == 0 {
+                        continue;
+                    }
 
                     let gi = if invert {
                         ((row_i + 1) * 100 / height).clamp(0, 100) as usize
@@ -593,7 +672,7 @@ pub fn render(
     g.clear();
 
     if g.cols < 64 || g.rows < 20 {
-        g.put_str(1, 1, "Pencere cok kucuk (en az 64x20 hucre)", theme::HI_FG, None, true);
+        g.put_str(1, 1, "Pencere cok kucuk (en az 64x20 hucre)", crate::theme::p().hi_fg, None, true);
         return;
     }
 
@@ -680,10 +759,13 @@ fn draw_cpu(
     let core_count = stats.cpu_cores.len().max(1) as i32;
 
     // btop_draw.cpp -> Cpu inner box olculeri
+    let max_b_w = w - (w / 3);
     let mut b_cols = ((core_count + 1) as f64 / (h - 5).max(1) as f64).ceil().max(1.0) as i32;
+    if b_cols == 1 && core_count >= 2 && 2 * (15 + 6 * (show_temp as i32)) < max_b_w {
+        b_cols = 2;
+    }
     let b_col_size;
     let b_width;
-    let max_b_w = w - (w / 3);
     if b_cols * (21 + 12 * (show_temp as i32)) < max_b_w {
         b_col_size = 2;
         b_width = ((21 + 12 * (show_temp as i32)) * b_cols - (b_cols - 1)).max(29);
@@ -700,34 +782,34 @@ fn draw_cpu(
     let b_x = x + w - b_width - 1;
     let b_y = y + ((h - 2) as f64 / 2.0).ceil() as i32 - (b_height as f64 / 2.0).ceil() as i32 + 1;
 
-    g.create_box(x, y, w, h, theme::CPU_BOX, true, "cpu", "", 1);
+    g.create_box(x, y, w, h, crate::theme::p().cpu_box, true, "cpu", "", 1);
 
     // Ust sekmeler: menu, preset *, saat, pil, - 1000ms +
     let mut cx = x + 9;
-    g.put_box(cx, y, BoxGlyph::TitleL, theme::CPU_BOX);
+    g.put_box(cx, y, BoxGlyph::TitleL, crate::theme::p().cpu_box);
     cx += 1;
-    cx = g.put_str(cx, y, "m", theme::HI_FG, Some(theme::MAIN_BG), true);
-    cx = g.put_str(cx, y, "enu", theme::TITLE, Some(theme::MAIN_BG), true);
-    g.put_box(cx, y, BoxGlyph::TitleR, theme::CPU_BOX);
+    cx = g.put_str(cx, y, "m", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    cx = g.put_str(cx, y, "enu", crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    g.put_box(cx, y, BoxGlyph::TitleR, crate::theme::p().cpu_box);
 
     cx = x + 15;
-    g.put_box(cx, y, BoxGlyph::TitleL, theme::CPU_BOX);
+    g.put_box(cx, y, BoxGlyph::TitleL, crate::theme::p().cpu_box);
     cx += 1;
-    cx = g.put_str(cx, y, "p", theme::HI_FG, Some(theme::MAIN_BG), true);
-    cx = g.put_str(cx, y, "reset *", theme::TITLE, Some(theme::MAIN_BG), true);
-    g.put_box(cx, y, BoxGlyph::TitleR, theme::CPU_BOX);
+    cx = g.put_str(cx, y, "p", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    cx = g.put_str(cx, y, "reset *", crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    g.put_box(cx, y, BoxGlyph::TitleR, crate::theme::p().cpu_box);
     let left_used_end = cx + 2;
 
     // Sag ust: - 1000ms +
     let upd_s = format!("{}ms", ui.interval_ms);
     let upd_x = x + w - upd_s.len() as i32 - 7;
     let mut ux = upd_x;
-    g.put_box(ux, y, BoxGlyph::TitleL, theme::CPU_BOX);
+    g.put_box(ux, y, BoxGlyph::TitleL, crate::theme::p().cpu_box);
     ux += 1;
-    ux = g.put_str(ux, y, "- ", theme::HI_FG, Some(theme::MAIN_BG), true);
-    ux = g.put_str(ux, y, &upd_s, theme::TITLE, Some(theme::MAIN_BG), true);
-    ux = g.put_str(ux, y, " +", theme::HI_FG, Some(theme::MAIN_BG), true);
-    g.put_box(ux, y, BoxGlyph::TitleR, theme::CPU_BOX);
+    ux = g.put_str(ux, y, "- ", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    ux = g.put_str(ux, y, &upd_s, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    ux = g.put_str(ux, y, " +", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    g.put_box(ux, y, BoxGlyph::TitleR, crate::theme::p().cpu_box);
 
     let mut right_limit = upd_x - 1;
 
@@ -753,30 +835,30 @@ fn draw_cpu(
         let bx = right_limit - total_len;
         if bx > left_used_end + 14 {
             let mut p = bx;
-            g.put_box(p, y, BoxGlyph::TitleL, theme::CPU_BOX);
+            g.put_box(p, y, BoxGlyph::TitleL, crate::theme::p().cpu_box);
             p += 1;
-            p = g.put_str(p, y, "BAT", theme::TITLE, Some(theme::MAIN_BG), true);
+            p = g.put_str(p, y, "BAT", crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             match bat.status {
-                '^' => g.put_sym(p, y, Sym::TriUp, theme::TITLE, Some(theme::MAIN_BG)),
-                'v' => g.put_sym(p, y, Sym::TriDown, theme::TITLE, Some(theme::MAIN_BG)),
-                '#' => g.put_sym(p, y, Sym::Meter, theme::TITLE, Some(theme::MAIN_BG)),
-                _ => g.put_char(p, y, 'o', theme::TITLE, Some(theme::MAIN_BG), true),
+                '^' => g.put_sym(p, y, Sym::TriUp, crate::theme::p().title, Some(crate::theme::p().main_bg)),
+                'v' => g.put_sym(p, y, Sym::TriDown, crate::theme::p().title, Some(crate::theme::p().main_bg)),
+                '#' => g.put_sym(p, y, Sym::Meter, crate::theme::p().title, Some(crate::theme::p().main_bg)),
+                _ => g.put_char(p, y, 'o', crate::theme::p().title, Some(crate::theme::p().main_bg), true),
             }
             p += 1;
-            p = g.put_str(p, y, &format!(" {}", pct_s), theme::TITLE, Some(theme::MAIN_BG), true);
+            p = g.put_str(p, y, &format!(" {}", pct_s), crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             if show_meter {
-                g.put_char(p, y, ' ', theme::TITLE, Some(theme::MAIN_BG), false);
+                g.put_char(p, y, ' ', crate::theme::p().title, Some(crate::theme::p().main_bg), false);
                 p += 1;
                 g.draw_meter(p, y, 10, bat.pct, &grads.cpu, true);
                 p += 10;
             }
             if !time_s.is_empty() {
-                p = g.put_str(p, y, &time_s, theme::TITLE, Some(theme::MAIN_BG), true);
+                p = g.put_str(p, y, &time_s, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             }
             if !watt_s.is_empty() {
-                p = g.put_str(p, y, &watt_s, theme::TITLE, Some(theme::MAIN_BG), true);
+                p = g.put_str(p, y, &watt_s, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             }
-            g.put_box(p, y, BoxGlyph::TitleR, theme::CPU_BOX);
+            g.put_box(p, y, BoxGlyph::TitleR, crate::theme::p().cpu_box);
             right_limit = bx - 1;
         }
     }
@@ -786,10 +868,10 @@ fn draw_cpu(
     let clk_x = x + (w - clk_w) / 2;
     if clk_x > left_used_end && clk_x + clk_w < right_limit {
         let mut p = clk_x;
-        g.put_box(p, y, BoxGlyph::TitleL, theme::CPU_BOX);
+        g.put_box(p, y, BoxGlyph::TitleL, crate::theme::p().cpu_box);
         p += 1;
-        p = g.put_str(p, y, &stats.clock, theme::TITLE, Some(theme::MAIN_BG), true);
-        g.put_box(p, y, BoxGlyph::TitleR, theme::CPU_BOX);
+        p = g.put_str(p, y, &stats.clock, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+        g.put_box(p, y, BoxGlyph::TitleR, crate::theme::p().cpu_box);
     }
 
     // Sol alan: Aynali ust + alt Braille CPU grafigi (btop varsayilani)
@@ -805,26 +887,26 @@ fn draw_cpu(
 
     // Uptime (sol alt, graph_text rengi)
     let up_s = format!("up {}", stats.uptime);
-    g.put_str(x + 2, y + h - 2, &up_s, theme::GRAPH_TEXT, None, false);
+    g.put_str(x + 2, y + h - 2, &up_s, crate::theme::p().graph_text, None, false);
 
     // Sag ic kutu (div_line #303030)
     let max_title = (b_width - stats.cpu_freq_str.len() as i32 - 8).max(6) as usize;
     let cpu_title = trunc_plain(&stats.cpu_model, max_title);
-    g.create_box(b_x, b_y, b_width, b_height, theme::DIV_LINE, true, &cpu_title, "", 0);
+    g.create_box(b_x, b_y, b_width, b_height, crate::theme::p().div_line, true, &cpu_title, "", 0);
 
     // Sag ustte CPU frekansi
     if !stats.cpu_freq_str.is_empty() {
         let fx = b_x + b_width - stats.cpu_freq_str.len() as i32 - 3;
         if fx > b_x + cpu_title.len() as i32 + 4 {
-            g.put_box(fx, b_y, BoxGlyph::TitleL, theme::DIV_LINE);
-            let end = g.put_str(fx + 1, b_y, &stats.cpu_freq_str, theme::TITLE, Some(theme::MAIN_BG), true);
-            g.put_box(end, b_y, BoxGlyph::TitleR, theme::DIV_LINE);
+            g.put_box(fx, b_y, BoxGlyph::TitleL, crate::theme::p().div_line);
+            let end = g.put_str(fx + 1, b_y, &stats.cpu_freq_str, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+            g.put_box(end, b_y, BoxGlyph::TitleR, crate::theme::p().div_line);
         }
     }
 
     // Satir 1: CPU [meter] 12% [temp graph] 34°C
     let r1 = b_y + 1;
-    g.put_str(b_x + 1, r1, "CPU ", theme::MAIN_FG, None, true);
+    g.put_str(b_x + 1, r1, "CPU ", crate::theme::p().main_fg, None, true);
     let show_tgraph = show_temp && (b_col_size > 1 || b_cols > 1);
     let right_reserved = 5 + if show_temp { 6 + if show_tgraph { 6 } else { 0 } } else { 0 };
     let meter_w = (b_width - 6 - right_reserved).max(3);
@@ -834,7 +916,7 @@ fn draw_cpu(
     let mut rx = b_x + 5 + meter_w;
     let pct_col = grads.cpu[tot_i.clamp(0, 100) as usize];
     rx = g.put_str(rx, r1, &format!("{:>4}", tot_i), pct_col, None, false);
-    rx = g.put_str(rx, r1, "%", theme::MAIN_FG, None, false);
+    rx = g.put_str(rx, r1, "%", crate::theme::p().main_fg, None, false);
 
     if let Some(t) = stats.cpu_temp_c {
         let ti = ((t * 100.0 / stats.cpu_temp_max).round() as i32).clamp(0, 100) as usize;
@@ -844,8 +926,8 @@ fn draw_cpu(
             g.draw_graph_f32(rx, r1, 5, 1, &stats.temp_history, &grads.temp, false, false, true);
             rx += 5;
         }
-        rx = g.put_str(rx, r1, &format!("{:>4}", t.round() as i32), tcol, None, false);
-        g.put_str(rx, r1, "C", theme::MAIN_FG, None, false);
+        rx = g.put_str(rx, r1, &format!("{:>3}", t.round() as i32), tcol, None, false);
+        g.put_str(rx, r1, "°C", crate::theme::p().main_fg, None, false);
     }
 
     // Cekirdek satirlari: C0 [5-cell mini braille]  2%  28C
@@ -864,10 +946,13 @@ fn draw_cpu(
         }
         let cx0 = b_x + 1 + col * col_w;
         let cy0 = b_y + 2 + row;
-        let mut p = g.put_str(cx0, cy0, "C", theme::MAIN_FG, None, true);
-        p = g.put_str(p, cy0, &format!("{:<2}", i), theme::MAIN_FG, None, false);
+        if col > 0 && cx0 - 1 > b_x + 1 {
+            g.put_box(cx0 - 1, cy0, BoxGlyph::V, crate::theme::p().div_line);
+        }
+        let mut p = g.put_str(cx0, cy0, "C", crate::theme::p().main_fg, None, true);
+        p = g.put_str(p, cy0, &format!("{:<2}", i), crate::theme::p().main_fg, None, false);
 
-        let mini_w = (5 * b_col_size + extra_w).min((col_w - 9 - if !hide_core_temps { 6 } else { 0 }).max(0));
+        let mini_w = if b_col_size == 0 { 0 } else { (col_w - 10 - if !hide_core_temps { 6 } else { 0 } + extra_w).clamp(3, (col_w - 10 - if !hide_core_temps { 6 } else { 0 }).max(3)) };
         if mini_w > 0 {
             if let Some(chist) = stats.core_histories.get(i) {
                 g.draw_graph_f32(p, cy0, mini_w, 1, chist, &grads.cpu, false, false, true);
@@ -878,14 +963,14 @@ fn draw_cpu(
         let pi = pct.round() as i32;
         let pcol = grads.cpu[pi.clamp(0, 100) as usize];
         p = g.put_str(p, cy0, &format!("{:>3}", pi), pcol, None, false);
-        p = g.put_str(p, cy0, "%", theme::MAIN_FG, None, false);
+        p = g.put_str(p, cy0, "%", crate::theme::p().main_fg, None, false);
 
         if let Some(Some(ct)) = stats.core_temps.get(i) {
             if p + 5 < cx0 + col_w {
                 let ci = ((ct * 100.0 / stats.cpu_temp_max).round() as i32).clamp(0, 100) as usize;
                 let ccol = grads.temp[ci];
-                p = g.put_str(p, cy0, &format!("{:>4}", ct.round() as i32), ccol, None, false);
-                g.put_str(p, cy0, "C", theme::MAIN_FG, None, false);
+                p = g.put_str(p, cy0, &format!("{:>3}", ct.round() as i32), ccol, None, false);
+                g.put_str(p, cy0, "°C", crate::theme::p().main_fg, None, false);
             }
         }
     }
@@ -896,8 +981,8 @@ fn draw_cpu(
     let total_l = (load_lbl.len() + load_val.len()) as i32;
     let lx = (b_x + b_width - 1 - total_l).max(b_x + 1);
     let ly = b_y + b_height - 2;
-    let end = g.put_str(lx, ly, load_lbl, theme::MAIN_FG, None, true);
-    g.put_str(end, ly, &load_val, theme::MAIN_FG, None, false);
+    let end = g.put_str(lx, ly, load_lbl, crate::theme::p().main_fg, None, true);
+    g.put_str(end, ly, &load_val, crate::theme::p().main_fg, None, false);
 }
 
 fn draw_mem(
@@ -921,20 +1006,20 @@ fn draw_mem(
     let div_x = x + mem_w;
     let disks_w = w - mem_w - 2;
 
-    g.create_box(x, y, w, h, theme::MEM_BOX, true, "mem", "", 2);
+    g.create_box(x, y, w, h, crate::theme::p().mem_box, true, "mem", "", 2);
 
     // "disks" sekmesi
     let dtab_x = if show_disks { div_x + 2 } else { x + w - 9 };
-    g.put_box(dtab_x, y, BoxGlyph::TitleL, theme::MEM_BOX);
-    let mut p = g.put_str(dtab_x + 1, y, "d", theme::HI_FG, Some(theme::MAIN_BG), show_disks);
-    p = g.put_str(p, y, "isks", theme::TITLE, Some(theme::MAIN_BG), show_disks);
-    g.put_box(p, y, BoxGlyph::TitleR, theme::MEM_BOX);
+    g.put_box(dtab_x, y, BoxGlyph::TitleL, crate::theme::p().mem_box);
+    let mut p = g.put_str(dtab_x + 1, y, "d", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), show_disks);
+    p = g.put_str(p, y, "isks", crate::theme::p().title, Some(crate::theme::p().main_bg), show_disks);
+    g.put_box(p, y, BoxGlyph::TitleR, crate::theme::p().mem_box);
 
     if show_disks {
-        g.put_box(div_x, y, BoxGlyph::DivU, theme::MEM_BOX);
-        g.put_box(div_x, y + h - 1, BoxGlyph::DivD, theme::MEM_BOX);
+        g.put_box(div_x, y, BoxGlyph::DivU, crate::theme::p().mem_box);
+        g.put_box(div_x, y + h - 1, BoxGlyph::DivD, crate::theme::p().mem_box);
         for r in (y + 1)..(y + h - 1) {
-            g.put_box(div_x, r, BoxGlyph::V, theme::DIV_LINE);
+            g.put_box(div_x, r, BoxGlyph::V, crate::theme::p().div_line);
         }
     }
 
@@ -942,12 +1027,12 @@ fn draw_mem(
     let inner_w = mem_w - 2;
     let mut cy = y + 1;
 
-    g.put_str(x + 2, cy, "Total:", theme::TITLE, None, true);
+    g.put_str(x + 2, cy, "Total:", crate::theme::p().title, None, true);
     g.put_str_r(
         x + mem_w - 1,
         cy,
         &humanize(stats.mem_total_kb * 1024, false, false, false),
-        theme::TITLE,
+        crate::theme::p().title,
         None,
         true,
     );
@@ -969,15 +1054,15 @@ fn draw_mem(
             break;
         }
         // Ayirici cizgi uzerine baslik ve boyut (btop_draw.cpp birebir)
-        g.put_box(x, cy, BoxGlyph::DivL, theme::MEM_BOX);
+        g.put_box(x, cy, BoxGlyph::DivL, crate::theme::p().mem_box);
         for c in (x + 1)..(x + mem_w) {
-            g.put_box(c, cy, BoxGlyph::H, theme::DIV_LINE);
+            g.put_box(c, cy, BoxGlyph::H, crate::theme::p().div_line);
         }
         g.put_box(
             x + mem_w,
             cy,
             BoxGlyph::DivR,
-            if show_disks { theme::DIV_LINE } else { theme::MEM_BOX },
+            if show_disks { crate::theme::p().div_line } else { crate::theme::p().mem_box },
         );
 
         let short_lbl = if big_mem {
@@ -985,38 +1070,31 @@ fn draw_mem(
         } else {
             format!("{}:", &label[..label.len().min(5)])
         };
-        g.put_str(x + 2, cy, &short_lbl, theme::MAIN_FG, Some(theme::MAIN_BG), false);
+        g.put_str(x + 2, cy, &short_lbl, crate::theme::p().main_fg, Some(crate::theme::p().main_bg), false);
         let h_str = humanize(kb * 1024, false, false, false);
-        g.put_str_r(x + mem_w - 1, cy, &h_str, theme::MAIN_FG, Some(theme::MAIN_BG), false);
+        g.put_str_r(x + mem_w - 1, cy, &h_str, crate::theme::p().main_fg, Some(crate::theme::p().main_bg), false);
         cy += 1;
 
         let pct = ((kb as f64 / stats.mem_total_kb.max(1) as f64) * 100.0).round() as i32;
         let pct_s = format!("{:>3}%", pct);
         let draw_h = gh.min((y + h - 1 - cy).max(1));
 
-        if draw_h >= 2 {
-            // Cok satirli Braille grafik + sol uste yuzde
-            g.draw_graph_f32(x + 1, cy, inner_w + 1, draw_h, hist, grad, false, false, false);
-            g.put_str(x + 2, cy, &pct_s, theme::MAIN_FG, None, false);
-        } else {
-            // Tek satir: solda yuzde, sagda Braille grafik
-            g.put_str(x + 2, cy, &pct_s, theme::MAIN_FG, None, false);
-            let gw = (inner_w - 5).max(3);
-            g.draw_graph_f32(x + 7, cy, gw, 1, hist, grad, false, false, false);
-        }
+        let gw = (mem_w - 8).max(3);
+        g.draw_graph_f32(x + 2, cy, gw, draw_h, hist, grad, false, false, false);
+        g.put_str_r(x + mem_w - 1, cy, &pct_s, crate::theme::p().main_fg, None, false);
         cy += draw_h;
     }
 
     if cy < y + h - 1 {
-        g.put_box(x, cy, BoxGlyph::DivL, theme::MEM_BOX);
+        g.put_box(x, cy, BoxGlyph::DivL, crate::theme::p().mem_box);
         for c in (x + 1)..(x + mem_w) {
-            g.put_box(c, cy, BoxGlyph::H, theme::DIV_LINE);
+            g.put_box(c, cy, BoxGlyph::H, crate::theme::p().div_line);
         }
         g.put_box(
             x + mem_w,
             cy,
             BoxGlyph::DivR,
-            if show_disks { theme::DIV_LINE } else { theme::MEM_BOX },
+            if show_disks { crate::theme::p().div_line } else { crate::theme::p().mem_box },
         );
     }
 
@@ -1031,22 +1109,22 @@ fn draw_mem(
                 break;
             }
             // Disk ust ayirici cizgisi: ├root────────113 GiB┤
-            g.put_box(div_x, dy, BoxGlyph::DivL, theme::DIV_LINE);
+            g.put_box(div_x, dy, BoxGlyph::DivL, crate::theme::p().div_line);
             for c in (div_x + 1)..(x + w - 1) {
-                g.put_box(c, dy, BoxGlyph::H, theme::DIV_LINE);
+                g.put_box(c, dy, BoxGlyph::H, crate::theme::p().div_line);
             }
-            g.put_box(x + w - 1, dy, BoxGlyph::DivR, theme::MEM_BOX);
+            g.put_box(x + w - 1, dy, BoxGlyph::DivR, crate::theme::p().mem_box);
 
             g.put_str(
                 div_x + 1,
                 dy,
                 &trunc_plain(&d.name, (disks_w - 8).max(4) as usize),
-                theme::TITLE,
-                Some(theme::MAIN_BG),
+                crate::theme::p().title,
+                Some(crate::theme::p().main_bg),
                 true,
             );
             let tot_s = humanize(d.total_b, !big_disk, false, false);
-            g.put_str_r(x + w - 2, dy, &tot_s, theme::TITLE, Some(theme::MAIN_BG), true);
+            g.put_str_r(x + w - 2, dy, &tot_s, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
             dy += 1;
 
             if dy >= y + h - 1 {
@@ -1054,45 +1132,45 @@ fn draw_mem(
             }
             let used_s = humanize(d.used_b, !big_disk, false, false);
             if big_disk {
-                let pre = format!(" Used:{:>3}% ", d.used_pct);
-                let px = g.put_str(div_x + 1, dy, &pre, theme::MAIN_FG, None, false);
-                let val_w = 9;
+                let pre = format!(" Used: {:>3}% ", d.used_pct);
+                let px = g.put_str(div_x + 1, dy, &pre, crate::theme::p().main_fg, None, false);
+                let val_w = 10;
                 let mw = (x + w - 1 - val_w - px).max(3);
                 g.draw_meter(px, dy, mw, d.used_pct, &grads.used, false);
-                g.put_str_r(x + w - 2, dy, &used_s, theme::MAIN_FG, None, false);
+                g.put_str_r(x + w - 2, dy, &used_s, crate::theme::p().main_fg, None, false);
             } else {
-                let px = g.put_str(div_x + 1, dy, "U ", theme::MAIN_FG, None, false);
+                let px = g.put_str(div_x + 1, dy, "U ", crate::theme::p().main_fg, None, false);
                 let mw = (x + w - 7 - px).max(3);
                 g.draw_meter(px, dy, mw, d.used_pct, &grads.used, false);
-                g.put_str_r(x + w - 2, dy, &used_s, theme::MAIN_FG, None, false);
+                g.put_str_r(x + w - 2, dy, &used_s, crate::theme::p().main_fg, None, false);
             }
             dy += 1;
 
             if show_free_row && dy < y + h - 1 {
                 let free_s = humanize(d.free_b, !big_disk, false, false);
                 if big_disk {
-                    let pre = format!(" Free:{:>3}% ", d.free_pct);
-                    let px = g.put_str(div_x + 1, dy, &pre, theme::MAIN_FG, None, false);
-                    let val_w = 9;
+                    let pre = format!(" Free: {:>3}% ", d.free_pct);
+                    let px = g.put_str(div_x + 1, dy, &pre, crate::theme::p().main_fg, None, false);
+                    let val_w = 10;
                     let mw = (x + w - 1 - val_w - px).max(3);
                     g.draw_meter(px, dy, mw, d.free_pct, &grads.free, false);
-                    g.put_str_r(x + w - 2, dy, &free_s, theme::MAIN_FG, None, false);
+                    g.put_str_r(x + w - 2, dy, &free_s, crate::theme::p().main_fg, None, false);
                 } else {
-                    let px = g.put_str(div_x + 1, dy, "F ", theme::MAIN_FG, None, false);
+                    let px = g.put_str(div_x + 1, dy, "F ", crate::theme::p().main_fg, None, false);
                     let mw = (x + w - 7 - px).max(3);
                     g.draw_meter(px, dy, mw, d.free_pct, &grads.free, false);
-                    g.put_str_r(x + w - 2, dy, &free_s, theme::MAIN_FG, None, false);
+                    g.put_str_r(x + w - 2, dy, &free_s, crate::theme::p().main_fg, None, false);
                 }
                 dy += 1;
             }
         }
 
         if dy < y + h - 1 {
-            g.put_box(div_x, dy, BoxGlyph::DivL, theme::DIV_LINE);
+            g.put_box(div_x, dy, BoxGlyph::DivL, crate::theme::p().div_line);
             for c in (div_x + 1)..(x + w - 1) {
-                g.put_box(c, dy, BoxGlyph::H, theme::DIV_LINE);
+                g.put_box(c, dy, BoxGlyph::H, crate::theme::p().div_line);
             }
-            g.put_box(x + w - 1, dy, BoxGlyph::DivR, theme::MEM_BOX);
+            g.put_box(x + w - 1, dy, BoxGlyph::DivR, crate::theme::p().mem_box);
         }
     }
 }
@@ -1114,54 +1192,54 @@ fn draw_net(
     let d_h = ((h - 2) as f64 / 2.0).round() as i32;
     let u_h = (h - 2 - d_h).max(1);
 
-    g.create_box(x, y, w, h, theme::NET_BOX, true, "net", "", 3);
+    g.create_box(x, y, w, h, crate::theme::p().net_box, true, "net", "", 3);
 
     // Sag ustte arayuz secici ve sekmeler: sync, auto, zero, <-b iface n->
     let iface = trunc_plain(&stats.net_iface, 12);
     let isize = iface.len() as i32;
     let mut rx = x + w - isize - 9;
 
-    g.put_box(rx, y, BoxGlyph::TitleL, theme::NET_BOX);
+    g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().net_box);
     let mut p = rx + 1;
-    g.put_sym(p, y, Sym::Left, theme::HI_FG, Some(theme::MAIN_BG));
+    g.put_sym(p, y, Sym::Left, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
     p += 1;
-    p = g.put_str(p, y, "b ", theme::HI_FG, Some(theme::MAIN_BG), true);
-    p = g.put_str(p, y, &iface, theme::TITLE, Some(theme::MAIN_BG), true);
-    p = g.put_str(p, y, " n", theme::HI_FG, Some(theme::MAIN_BG), true);
-    g.put_sym(p, y, Sym::Right, theme::HI_FG, Some(theme::MAIN_BG));
-    g.put_box(p + 1, y, BoxGlyph::TitleR, theme::NET_BOX);
+    p = g.put_str(p, y, "b ", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    p = g.put_str(p, y, &iface, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    p = g.put_str(p, y, " n", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
+    g.put_sym(p, y, Sym::Right, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
+    g.put_box(p + 1, y, BoxGlyph::TitleR, crate::theme::p().net_box);
 
     // zero
     rx -= 6;
     if rx > x + 10 {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::NET_BOX);
-        let q = g.put_str(rx + 1, y, "z", theme::HI_FG, Some(theme::MAIN_BG), stats.net_zero_active);
-        let q = g.put_str(q, y, "ero", theme::TITLE, Some(theme::MAIN_BG), stats.net_zero_active);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::NET_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().net_box);
+        let q = g.put_str(rx + 1, y, "z", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), stats.net_zero_active);
+        let q = g.put_str(q, y, "ero", crate::theme::p().title, Some(crate::theme::p().main_bg), stats.net_zero_active);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().net_box);
     }
     // auto
     rx -= 6;
     if rx > x + 10 {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::NET_BOX);
-        let q = g.put_str(rx + 1, y, "a", theme::HI_FG, Some(theme::MAIN_BG), ui.net_auto);
-        let q = g.put_str(q, y, "uto", theme::TITLE, Some(theme::MAIN_BG), ui.net_auto);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::NET_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().net_box);
+        let q = g.put_str(rx + 1, y, "a", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), ui.net_auto);
+        let q = g.put_str(q, y, "uto", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.net_auto);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().net_box);
     }
     // sync
     rx -= 6;
     if rx > x + 10 {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::NET_BOX);
-        let q = g.put_str(rx + 1, y, "s", theme::TITLE, Some(theme::MAIN_BG), ui.net_sync);
-        let q = g.put_str(q, y, "y", theme::HI_FG, Some(theme::MAIN_BG), ui.net_sync);
-        let q = g.put_str(q, y, "nc", theme::TITLE, Some(theme::MAIN_BG), ui.net_sync);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::NET_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().net_box);
+        let q = g.put_str(rx + 1, y, "s", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.net_sync);
+        let q = g.put_str(q, y, "y", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), ui.net_sync);
+        let q = g.put_str(q, y, "nc", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.net_sync);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().net_box);
     }
 
     // Sol tarafta IP adresi (yer varsa)
     if !stats.net_ipv4.is_empty() && x + 8 + stats.net_ipv4.len() as i32 + 2 < rx {
-        g.put_box(x + 8, y, BoxGlyph::TitleL, theme::NET_BOX);
-        let q = g.put_str(x + 9, y, &stats.net_ipv4, theme::TITLE, Some(theme::MAIN_BG), true);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::NET_BOX);
+        g.put_box(x + 8, y, BoxGlyph::TitleL, crate::theme::p().net_box);
+        let q = g.put_str(x + 9, y, &stats.net_ipv4, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().net_box);
     }
 
     // Grafikler: ustte download (normal), altta upload (ters)
@@ -1197,33 +1275,33 @@ fn draw_net(
     g.draw_graph_f32(x + 1, y + 1 + u_h, gw, d_h, &tx_pct, &grads.upload, true, true, false);
 
     // Grafik olcek etiketleri (graph_text)
-    g.put_str(x + 1, y + 1, &humanize(down_max as u64, true, false, false), theme::GRAPH_TEXT, None, false);
-    g.put_str(x + 1, y + h - 2, &humanize(up_max as u64, true, false, false), theme::GRAPH_TEXT, None, false);
+    g.put_str(x + 1, y + 1, &humanize(down_max as u64, true, false, false), crate::theme::p().graph_text, None, false);
+    g.put_str(x + 1, y + h - 2, &humanize(up_max as u64, true, false, false), crate::theme::p().graph_text, None, false);
 
     // Sag ic kutu: ustte "download", altta "upload" baslikli
-    g.create_box(b_x, b_y, b_width, b_height, theme::DIV_LINE, true, "download", "upload", 0);
+    g.create_box(b_x, b_y, b_width, b_height, crate::theme::p().div_line, true, "download", "upload", 0);
 
     let wide = b_width >= 24;
     let draw_dir = |g: &mut Grid<'_>, sy: i32, sym: Sym, bps: f64, top: f64, total: u64| {
         let sp = humanize(bps as u64, false, false, true);
         let sp_b = format!("({})", humanize(bps as u64, false, true, true));
-        g.put_sym(b_x + 1, sy, sym, theme::MAIN_FG, None);
-        g.put_str(b_x + 3, sy, &sp, theme::MAIN_FG, None, false);
+        g.put_sym(b_x + 1, sy, sym, crate::theme::p().main_fg, None);
+        g.put_str(b_x + 3, sy, &sp, crate::theme::p().main_fg, None, false);
         if wide {
-            g.put_str_r(b_x + b_width - 1, sy, &sp_b, theme::MAIN_FG, None, false);
+            g.put_str_r(b_x + b_width - 1, sy, &sp_b, crate::theme::p().main_fg, None, false);
         }
         if b_height >= 8 {
             let t_str = format!("({})", humanize(top as u64, false, true, true));
-            g.put_sym(b_x + 1, sy + 1, sym, theme::MAIN_FG, None);
-            g.put_str(b_x + 3, sy + 1, "Top:", theme::MAIN_FG, None, false);
-            g.put_str_r(b_x + b_width - 1, sy + 1, &t_str, theme::MAIN_FG, None, false);
+            g.put_sym(b_x + 1, sy + 1, sym, crate::theme::p().main_fg, None);
+            g.put_str(b_x + 3, sy + 1, "Top:", crate::theme::p().main_fg, None, false);
+            g.put_str_r(b_x + b_width - 1, sy + 1, &t_str, crate::theme::p().main_fg, None, false);
         }
         if b_height >= 6 {
             let ty = sy + if b_height >= 8 { 2 } else { 1 };
             let tot_s = humanize(total, false, false, false);
-            g.put_sym(b_x + 1, ty, sym, theme::MAIN_FG, None);
-            g.put_str(b_x + 3, ty, "Total:", theme::MAIN_FG, None, false);
-            g.put_str_r(b_x + b_width - 1, ty, &tot_s, theme::MAIN_FG, None, false);
+            g.put_sym(b_x + 1, ty, sym, crate::theme::p().main_fg, None);
+            g.put_str(b_x + 3, ty, "Total:", crate::theme::p().main_fg, None, false);
+            g.put_str_r(b_x + b_width - 1, ty, &tot_s, crate::theme::p().main_fg, None, false);
         }
     };
 
@@ -1243,32 +1321,32 @@ fn draw_proc(
     ui: &UiState<'_>,
     scroll: &mut usize,
 ) {
-    g.create_box(x, y, w, h, theme::PROC_BOX, true, "proc", "", 4);
+    g.create_box(x, y, w, h, crate::theme::p().proc_box, true, "proc", "", 4);
 
     // Filter sekmesi
     let fx = x + 9;
-    g.put_box(fx, y, BoxGlyph::TitleL, theme::PROC_BOX);
+    g.put_box(fx, y, BoxGlyph::TitleL, crate::theme::p().proc_box);
     let mut fp = g.put_str(
         fx + 1,
         y,
         "f",
-        theme::HI_FG,
-        Some(theme::MAIN_BG),
+        crate::theme::p().hi_fg,
+        Some(crate::theme::p().main_bg),
         ui.filtering || !ui.filter.is_empty(),
     );
     if ui.filtering {
         let shown_f = trunc_plain(ui.filter, (w - 48).max(6) as usize);
-        fp = g.put_str(fp, y, &format!(" {}_", shown_f), theme::TITLE, Some(theme::MAIN_BG), true);
-        g.put_sym(fp, y, Sym::Enter, theme::HI_FG, Some(theme::MAIN_BG));
+        fp = g.put_str(fp, y, &format!(" {}_", shown_f), crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+        g.put_sym(fp, y, Sym::Enter, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
         fp += 1;
     } else if !ui.filter.is_empty() {
         let shown_f = trunc_plain(ui.filter, (w - 48).max(6) as usize);
-        fp = g.put_str(fp, y, &format!(" {}", shown_f), theme::TITLE, Some(theme::MAIN_BG), true);
-        fp = g.put_str(fp, y, " del", theme::HI_FG, Some(theme::MAIN_BG), true);
+        fp = g.put_str(fp, y, &format!(" {}", shown_f), crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+        fp = g.put_str(fp, y, " del", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), true);
     } else {
-        fp = g.put_str(fp, y, "ilter", theme::TITLE, Some(theme::MAIN_BG), false);
+        fp = g.put_str(fp, y, "ilter", crate::theme::p().title, Some(crate::theme::p().main_bg), false);
     }
-    g.put_box(fp, y, BoxGlyph::TitleR, theme::PROC_BOX);
+    g.put_box(fp, y, BoxGlyph::TitleR, crate::theme::p().proc_box);
     let filter_end = fp + 2;
 
     // Sag ust sekmeler: [pause] [per-core] [reverse] [<- memory ->]
@@ -1276,39 +1354,39 @@ fn draw_proc(
     let sort_len = sort_s.len() as i32;
     let mut rx = x + w - sort_len - 7;
 
-    g.put_box(rx, y, BoxGlyph::TitleL, theme::PROC_BOX);
+    g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().proc_box);
     let mut sp = rx + 1;
-    g.put_sym(sp, y, Sym::Left, theme::HI_FG, Some(theme::MAIN_BG));
+    g.put_sym(sp, y, Sym::Left, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
     sp += 1;
-    sp = g.put_str(sp, y, &format!(" {} ", sort_s), theme::TITLE, Some(theme::MAIN_BG), true);
-    g.put_sym(sp, y, Sym::Right, theme::HI_FG, Some(theme::MAIN_BG));
-    g.put_box(sp + 1, y, BoxGlyph::TitleR, theme::PROC_BOX);
+    sp = g.put_str(sp, y, &format!(" {} ", sort_s), crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    g.put_sym(sp, y, Sym::Right, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
+    g.put_box(sp + 1, y, BoxGlyph::TitleR, crate::theme::p().proc_box);
 
     // reverse
     rx -= 9;
     if rx > filter_end {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::PROC_BOX);
-        let q = g.put_str(rx + 1, y, "r", theme::HI_FG, Some(theme::MAIN_BG), ui.reverse);
-        let q = g.put_str(q, y, "everse", theme::TITLE, Some(theme::MAIN_BG), ui.reverse);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::PROC_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().proc_box);
+        let q = g.put_str(rx + 1, y, "r", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), ui.reverse);
+        let q = g.put_str(q, y, "everse", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.reverse);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().proc_box);
     }
     // per-core
     rx -= 10;
     if rx > filter_end {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::PROC_BOX);
-        let q = g.put_str(rx + 1, y, "per-", theme::TITLE, Some(theme::MAIN_BG), ui.per_core);
-        let q = g.put_str(q, y, "c", theme::HI_FG, Some(theme::MAIN_BG), ui.per_core);
-        let q = g.put_str(q, y, "ore", theme::TITLE, Some(theme::MAIN_BG), ui.per_core);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::PROC_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().proc_box);
+        let q = g.put_str(rx + 1, y, "per-", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.per_core);
+        let q = g.put_str(q, y, "c", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), ui.per_core);
+        let q = g.put_str(q, y, "ore", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.per_core);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().proc_box);
     }
     // pause
     rx -= 7;
     if rx > filter_end {
-        g.put_box(rx, y, BoxGlyph::TitleL, theme::PROC_BOX);
-        let q = g.put_str(rx + 1, y, "pa", theme::TITLE, Some(theme::MAIN_BG), ui.paused);
-        let q = g.put_str(q, y, "u", theme::HI_FG, Some(theme::MAIN_BG), ui.paused);
-        let q = g.put_str(q, y, "se", theme::TITLE, Some(theme::MAIN_BG), ui.paused);
-        g.put_box(q, y, BoxGlyph::TitleR, theme::PROC_BOX);
+        g.put_box(rx, y, BoxGlyph::TitleL, crate::theme::p().proc_box);
+        let q = g.put_str(rx + 1, y, "pa", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.paused);
+        let q = g.put_str(q, y, "u", crate::theme::p().hi_fg, Some(crate::theme::p().main_bg), ui.paused);
+        let q = g.put_str(q, y, "se", crate::theme::p().title, Some(crate::theme::p().main_bg), ui.paused);
+        g.put_box(q, y, BoxGlyph::TitleR, crate::theme::p().proc_box);
     }
 
     // Sutun olculeri (btop_draw.cpp -> Proc::draw)
@@ -1329,23 +1407,23 @@ fn draw_proc(
     // Tablo basligi (satir y + 1)
     let hy = y + 1;
     let mut cx = x + 1;
-    g.put_str_r(cx + 8, hy, "Pid:", theme::TITLE, None, true);
+    g.put_str_r(cx + 8, hy, "Pid:", crate::theme::p().title, None, true);
     cx += 9;
-    g.put_str(cx, hy, "Program:", theme::TITLE, None, true);
+    g.put_str(cx, hy, "Program:", crate::theme::p().title, None, true);
     cx += prog_size + 1;
     if cmd_size > 4 {
-        g.put_str(cx, hy, "Command:", theme::TITLE, None, true);
+        g.put_str(cx, hy, "Command:", crate::theme::p().title, None, true);
         cx += cmd_size + 1;
     }
     if thread_size > 0 {
-        g.put_str_r(cx + thread_size, hy, "Threads:", theme::TITLE, None, true);
+        g.put_str_r(cx + thread_size, hy, "Threads:", crate::theme::p().title, None, true);
         cx += thread_size + 1;
     }
-    g.put_str(cx, hy, "User:", theme::TITLE, None, true);
+    g.put_str(cx, hy, "User:", crate::theme::p().title, None, true);
     cx += user_size + 1;
-    g.put_str_r(cx + 5, hy, "MemB", theme::TITLE, None, true);
+    g.put_str_r(cx + 5, hy, "MemB", crate::theme::p().title, None, true);
     cx += 6;
-    g.put_str_r(cx + graph_col + 4, hy, "Cpu%", theme::TITLE, None, true);
+    g.put_str_r(cx + graph_col + 4, hy, "Cpu%", crate::theme::p().title, None, true);
 
     // Gorunur satir sayisi ve kaydirma
     let banner_rows = if ui.paused || ui.status_msg.is_some() { 1 } else { 0 };
@@ -1378,9 +1456,9 @@ fn draw_proc(
         let abs_1 = *scroll + lc + 1;
         let is_sel = ui.selected == abs_1;
 
-        let row_bg = if is_sel { Some(theme::SELECTED_BG) } else { None };
+        let row_bg = if is_sel { Some(crate::theme::p().selected_bg) } else { None };
         if is_sel {
-            g.fill_cells(x + 1, ry, w - 3, 1, theme::SELECTED_BG);
+            g.fill_cells(x + 1, ry, w - 3, 1, crate::theme::p().selected_bg);
         }
 
         let calc = (sel_vis - lc as i32).abs();
@@ -1388,7 +1466,7 @@ fn draw_proc(
 
         let color_for = |val: i32| -> u32 {
             if is_sel {
-                return theme::SELECTED_FG;
+                return crate::theme::p().selected_fg;
             }
             let combined = (val.min(100) + 100) - fade_pct;
             if combined < 100 {
@@ -1399,7 +1477,7 @@ fn draw_proc(
         };
 
         let g_col = if is_sel {
-            theme::SELECTED_FG
+            crate::theme::p().selected_fg
         } else {
             grads.proc_fade[fade_pct as usize]
         };
@@ -1472,62 +1550,62 @@ fn draw_proc(
     // Duraklatma / sinyal bildirimi bandi (btop_draw.cpp birebir)
     if let Some(msg) = ui.status_msg {
         let by = y + h - 2;
-        g.fill_cells(x + 1, by, w - 3, 1, theme::PROC_PAUSE_BG);
+        g.fill_cells(x + 1, by, w - 3, 1, crate::theme::p().proc_pause_bg);
         let mx = x + 1 + ((w - 3 - msg.len() as i32) / 2).max(0);
-        g.put_str(mx, by, msg, theme::PROC_BANNER_FG, Some(theme::PROC_PAUSE_BG), true);
+        g.put_str(mx, by, msg, crate::theme::p().proc_banner_fg, Some(crate::theme::p().proc_pause_bg), true);
     } else if ui.paused {
         let by = y + h - 2;
         let msg = "Process list paused";
-        g.fill_cells(x + 1, by, w - 3, 1, theme::PROC_PAUSE_BG);
+        g.fill_cells(x + 1, by, w - 3, 1, crate::theme::p().proc_pause_bg);
         let mx = x + 1 + ((w - 3 - msg.len() as i32) / 2).max(0);
-        g.put_str(mx, by, msg, theme::PROC_BANNER_FG, Some(theme::PROC_PAUSE_BG), true);
+        g.put_str(mx, by, msg, crate::theme::p().proc_banner_fg, Some(crate::theme::p().proc_pause_bg), true);
     }
 
     // Kaydirma cubugu (sag kenar: ↑ █ ↓)
     if numpids > select_max {
         let sx = x + w - 2;
-        g.put_sym(sx, y + 1, Sym::Up, theme::MAIN_FG, None);
-        g.put_sym(sx, y + h - 2, Sym::Down, theme::MAIN_FG, None);
+        g.put_sym(sx, y + 1, Sym::Up, crate::theme::p().main_fg, None);
+        g.put_sym(sx, y + h - 2, Sym::Down, crate::theme::p().main_fg, None);
         let track_h = (h - 4).max(1);
         let pos = ((*scroll as f64 / max_scroll.max(1) as f64) * (track_h - 1) as f64).round() as i32;
-        g.put_sym(sx, y + 2 + pos.clamp(0, track_h - 1), Sym::ScrollThumb, theme::MAIN_FG, None);
+        g.put_sym(sx, y + 2 + pos.clamp(0, track_h - 1), Sym::ScrollThumb, crate::theme::p().main_fg, None);
     }
 
     // Alt cerceve sekmeleri: ↑ select ↓ | terminate | kill | 3/143
     let by = y + h - 1;
-    let hi = if ui.selected == 0 { theme::INACTIVE_FG } else { theme::HI_FG };
-    let tc = if ui.selected == 0 { theme::INACTIVE_FG } else { theme::TITLE };
+    let hi = if ui.selected == 0 { crate::theme::p().inactive_fg } else { crate::theme::p().hi_fg };
+    let tc = if ui.selected == 0 { crate::theme::p().inactive_fg } else { crate::theme::p().title };
 
     let loc_s = format!("{}/{}", ui.selected.min(numpids), numpids);
     let loc_x = x + w - loc_s.len() as i32 - 3;
-    g.put_box(loc_x, by, BoxGlyph::TitleLD, theme::PROC_BOX);
-    let le = g.put_str(loc_x + 1, by, &loc_s, theme::TITLE, Some(theme::MAIN_BG), true);
-    g.put_box(le, by, BoxGlyph::TitleRD, theme::PROC_BOX);
+    g.put_box(loc_x, by, BoxGlyph::TitleLD, crate::theme::p().proc_box);
+    let le = g.put_str(loc_x + 1, by, &loc_s, crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    g.put_box(le, by, BoxGlyph::TitleRD, crate::theme::p().proc_box);
 
     let mut bx = x + 1;
-    g.put_box(bx, by, BoxGlyph::TitleLD, theme::PROC_BOX);
+    g.put_box(bx, by, BoxGlyph::TitleLD, crate::theme::p().proc_box);
     bx += 1;
-    g.put_sym(bx, by, Sym::Up, if ui.selected > 0 { theme::HI_FG } else { theme::INACTIVE_FG }, Some(theme::MAIN_BG));
+    g.put_sym(bx, by, Sym::Up, if ui.selected > 0 { crate::theme::p().hi_fg } else { crate::theme::p().inactive_fg }, Some(crate::theme::p().main_bg));
     bx += 1;
-    bx = g.put_str(bx, by, " select ", theme::TITLE, Some(theme::MAIN_BG), true);
-    g.put_sym(bx, by, Sym::Down, theme::HI_FG, Some(theme::MAIN_BG));
+    bx = g.put_str(bx, by, " select ", crate::theme::p().title, Some(crate::theme::p().main_bg), true);
+    g.put_sym(bx, by, Sym::Down, crate::theme::p().hi_fg, Some(crate::theme::p().main_bg));
     bx += 1;
-    g.put_box(bx, by, BoxGlyph::TitleRD, theme::PROC_BOX);
+    g.put_box(bx, by, BoxGlyph::TitleRD, crate::theme::p().proc_box);
     bx += 1;
 
     if bx + 11 < loc_x {
-        g.put_box(bx, by, BoxGlyph::TitleLD, theme::PROC_BOX);
+        g.put_box(bx, by, BoxGlyph::TitleLD, crate::theme::p().proc_box);
         bx += 1;
-        bx = g.put_str(bx, by, "t", hi, Some(theme::MAIN_BG), true);
-        bx = g.put_str(bx, by, "erminate", tc, Some(theme::MAIN_BG), true);
-        g.put_box(bx, by, BoxGlyph::TitleRD, theme::PROC_BOX);
+        bx = g.put_str(bx, by, "t", hi, Some(crate::theme::p().main_bg), true);
+        bx = g.put_str(bx, by, "erminate", tc, Some(crate::theme::p().main_bg), true);
+        g.put_box(bx, by, BoxGlyph::TitleRD, crate::theme::p().proc_box);
         bx += 1;
     }
     if bx + 6 < loc_x {
-        g.put_box(bx, by, BoxGlyph::TitleLD, theme::PROC_BOX);
+        g.put_box(bx, by, BoxGlyph::TitleLD, crate::theme::p().proc_box);
         bx += 1;
-        bx = g.put_str(bx, by, "k", hi, Some(theme::MAIN_BG), true);
-        bx = g.put_str(bx, by, "ill", tc, Some(theme::MAIN_BG), true);
-        g.put_box(bx, by, BoxGlyph::TitleRD, theme::PROC_BOX);
+        bx = g.put_str(bx, by, "k", hi, Some(crate::theme::p().main_bg), true);
+        bx = g.put_str(bx, by, "ill", tc, Some(crate::theme::p().main_bg), true);
+        g.put_box(bx, by, BoxGlyph::TitleRD, crate::theme::p().proc_box);
     }
 }

@@ -118,8 +118,8 @@ impl NetDevState {
             offset_tx: 0,
             top_rx: 0.0,
             top_tx: 0.0,
-            rx_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            tx_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            rx_hist: VecDeque::with_capacity(HISTORY_LEN),
+            tx_hist: VecDeque::with_capacity(HISTORY_LEN),
             initialized: false,
         }
     }
@@ -192,7 +192,7 @@ impl SysStats {
             cpu_model: read_cpu_model(),
             cpu_total: 0.0,
             cpu_cores: vec![0.0; core_count],
-            cpu_history: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            cpu_history: VecDeque::with_capacity(HISTORY_LEN),
             core_histories: vec![VecDeque::from(vec![0.0; MINI_HIST_LEN]); core_count],
             cpu_temp_c: None,
             cpu_temp_max: 95.0,
@@ -212,10 +212,10 @@ impl SysStats {
             swap_total_kb: 0,
             swap_used_kb: 0,
             swap_free_kb: 0,
-            mem_used_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            mem_avail_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            mem_cached_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            mem_free_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            mem_used_hist: VecDeque::with_capacity(HISTORY_LEN),
+            mem_avail_hist: VecDeque::with_capacity(HISTORY_LEN),
+            mem_cached_hist: VecDeque::with_capacity(HISTORY_LEN),
+            mem_free_hist: VecDeque::with_capacity(HISTORY_LEN),
 
             disks: Vec::new(),
 
@@ -228,8 +228,8 @@ impl SysStats {
             net_tx_top: 0.0,
             net_rx_total: 0,
             net_tx_total: 0,
-            net_rx_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            net_tx_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            net_rx_hist: VecDeque::with_capacity(HISTORY_LEN),
+            net_tx_hist: VecDeque::with_capacity(HISTORY_LEN),
             net_zero_active: false,
 
             procs: Vec::new(),
