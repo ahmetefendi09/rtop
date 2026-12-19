@@ -3,10 +3,461 @@ use crate::sys::{send_signal, SortMode, SysStats};
 use crate::theme::Gradients;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::mem::MaybeUninit;
+use std::mem::{size_of, MaybeUninit};
 use std::os::unix::io::AsRawFd;
 use std::ptr;
 use std::time::{Duration, Instant};
+
+// ==================== LINUX DRM/KMS DUMB BUFFER ====================
+
+const fn drm_iowr<T>(nr: u32) -> libc::c_ulong {
+    (0xC000_0000u64 | ((size_of::<T>() as u64) << 16) | (0x64u64 << 8) | (nr as u64))
+        as libc::c_ulong
+}
+
+fn drm_ioctl<T>(fd: i32, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
+    loop {
+        let ret = unsafe { libc::ioctl(fd, req as _, arg as *mut T) };
+        if ret == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted || err.raw_os_error() == Some(libc::EAGAIN) {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeCardRes {
+    fb_id_ptr: u64,
+    crtc_id_ptr: u64,
+    connector_id_ptr: u64,
+    encoder_id_ptr: u64,
+    count_fbs: u32,
+    count_crtcs: u32,
+    count_connectors: u32,
+    count_encoders: u32,
+    min_width: u32,
+    max_width: u32,
+    min_height: u32,
+    max_height: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeModeInfo {
+    clock: u32,
+    hdisplay: u16,
+    hsync_start: u16,
+    hsync_end: u16,
+    htotal: u16,
+    hskew: u16,
+    vdisplay: u16,
+    vsync_start: u16,
+    vsync_end: u16,
+    vtotal: u16,
+    vscan: u16,
+    vrefresh: u32,
+    flags: u32,
+    type_: u32,
+    name: [u8; 32],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeGetConnector {
+    encoders_ptr: u64,
+    modes_ptr: u64,
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    count_modes: u32,
+    count_props: u32,
+    count_encoders: u32,
+    encoder_id: u32,
+    connector_id: u32,
+    connector_type: u32,
+    connector_type_id: u32,
+    connection: u32,
+    mm_width: u32,
+    mm_height: u32,
+    subpixel: u32,
+    pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeGetEncoder {
+    encoder_id: u32,
+    encoder_type: u32,
+    crtc_id: u32,
+    possible_crtcs: u32,
+    possible_clones: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeCrtc {
+    set_connectors_ptr: u64,
+    count_connectors: u32,
+    crtc_id: u32,
+    fb_id: u32,
+    x: u32,
+    y: u32,
+    gamma_size: u32,
+    mode_valid: u32,
+    mode: DrmModeModeInfo,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeFbCmd {
+    fb_id: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    bpp: u32,
+    depth: u32,
+    handle: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeFbDirtyCmd {
+    fb_id: u32,
+    flags: u32,
+    color: u32,
+    num_clips: u32,
+    clips_ptr: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeCreateDumb {
+    height: u32,
+    width: u32,
+    bpp: u32,
+    flags: u32,
+    handle: u32,
+    pitch: u32,
+    size: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeMapDumb {
+    handle: u32,
+    pad: u32,
+    offset: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DrmModeDestroyDumb {
+    handle: u32,
+}
+
+struct DrmScreen {
+    file: fs::File,
+    ptr: *mut u8,
+    map_len: usize,
+    w: usize,
+    h: usize,
+    pitch: usize,
+    handle: u32,
+    fb_id: u32,
+    conn_id: u32,
+    saved_crtc: DrmModeCrtc,
+}
+
+impl DrmScreen {
+    fn open() -> Result<Self, String> {
+        let mut last_err = String::from("/dev/dri/card* bulunamadi");
+        for idx in 0..4 {
+            let path = format!("/dev/dri/card{}", idx);
+            if !fs::metadata(&path).is_ok() {
+                continue;
+            }
+            match Self::open_card(&path) {
+                Ok(s) => return Ok(s),
+                Err(e) => last_err = format!("{}: {}", path, e),
+            }
+        }
+        Err(last_err)
+    }
+
+    fn open_card(path: &str) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("acilamadi ({})", e))?;
+        let fd = file.as_raw_fd();
+
+        let mut res: DrmModeCardRes = unsafe { MaybeUninit::zeroed().assume_init() };
+        drm_ioctl(fd, drm_iowr::<DrmModeCardRes>(0xA0), &mut res)
+            .map_err(|e| format!("GETRESOURCES hatasi ({})", e))?;
+        if res.count_connectors == 0 || res.count_crtcs == 0 {
+            return Err("bagli ekran kaynagi yok".into());
+        }
+
+        let mut crtcs = vec![0u32; res.count_crtcs as usize];
+        let mut conns = vec![0u32; res.count_connectors as usize];
+        let mut fbs = vec![0u32; res.count_fbs.max(1) as usize];
+        let mut encs = vec![0u32; res.count_encoders.max(1) as usize];
+        res.crtc_id_ptr = crtcs.as_mut_ptr() as u64;
+        res.connector_id_ptr = conns.as_mut_ptr() as u64;
+        res.fb_id_ptr = fbs.as_mut_ptr() as u64;
+        res.encoder_id_ptr = encs.as_mut_ptr() as u64;
+        drm_ioctl(fd, drm_iowr::<DrmModeCardRes>(0xA0), &mut res)
+            .map_err(|e| format!("GETRESOURCES(2) hatasi ({})", e))?;
+
+        let mut chosen: Option<(u32, u32, DrmModeModeInfo)> = None;
+        for &cid in &conns {
+            let mut conn: DrmModeGetConnector = unsafe { MaybeUninit::zeroed().assume_init() };
+            conn.connector_id = cid;
+            if drm_ioctl(fd, drm_iowr::<DrmModeGetConnector>(0xA7), &mut conn).is_err() {
+                continue;
+            }
+            if conn.connection != 1 || conn.count_modes == 0 {
+                continue;
+            }
+
+            let mut modes: Vec<DrmModeModeInfo> =
+                vec![unsafe { MaybeUninit::zeroed().assume_init() }; conn.count_modes as usize];
+            let mut c_encs = vec![0u32; conn.count_encoders.max(1) as usize];
+            conn.modes_ptr = modes.as_mut_ptr() as u64;
+            conn.encoders_ptr = c_encs.as_mut_ptr() as u64;
+            conn.count_props = 0;
+            conn.props_ptr = 0;
+            conn.prop_values_ptr = 0;
+            if drm_ioctl(fd, drm_iowr::<DrmModeGetConnector>(0xA7), &mut conn).is_err() {
+                continue;
+            }
+
+            let mut crtc_id = 0u32;
+            if conn.encoder_id != 0 {
+                let mut enc: DrmModeGetEncoder = unsafe { MaybeUninit::zeroed().assume_init() };
+                enc.encoder_id = conn.encoder_id;
+                if drm_ioctl(fd, drm_iowr::<DrmModeGetEncoder>(0xA6), &mut enc).is_ok()
+                    && enc.crtc_id != 0
+                {
+                    crtc_id = enc.crtc_id;
+                }
+            }
+            if crtc_id == 0 {
+                'enc_loop: for &eid in c_encs.iter().take(conn.count_encoders as usize) {
+                    let mut enc: DrmModeGetEncoder =
+                        unsafe { MaybeUninit::zeroed().assume_init() };
+                    enc.encoder_id = eid;
+                    if drm_ioctl(fd, drm_iowr::<DrmModeGetEncoder>(0xA6), &mut enc).is_err() {
+                        continue;
+                    }
+                    for (i, &candidate) in crtcs.iter().enumerate() {
+                        if (enc.possible_crtcs & (1u32 << i)) != 0 {
+                            crtc_id = candidate;
+                            break 'enc_loop;
+                        }
+                    }
+                }
+            }
+
+            if crtc_id != 0 {
+                chosen = Some((cid, crtc_id, modes[0]));
+                break;
+            }
+        }
+
+        let (conn_id, crtc_id, fallback_mode) =
+            chosen.ok_or_else(|| "aktif ekran baglantisi bulunamadi".to_string())?;
+
+        let mut saved_crtc: DrmModeCrtc = unsafe { MaybeUninit::zeroed().assume_init() };
+        saved_crtc.crtc_id = crtc_id;
+        drm_ioctl(fd, drm_iowr::<DrmModeCrtc>(0xA1), &mut saved_crtc)
+            .map_err(|e| format!("GETCRTC hatasi ({})", e))?;
+
+        let mode = if saved_crtc.mode_valid != 0
+            && saved_crtc.mode.hdisplay > 0
+            && saved_crtc.mode.vdisplay > 0
+        {
+            saved_crtc.mode
+        } else {
+            fallback_mode
+        };
+
+        let w = mode.hdisplay as u32;
+        let h = mode.vdisplay as u32;
+
+        let mut create = DrmModeCreateDumb {
+            height: h,
+            width: w,
+            bpp: 32,
+            flags: 0,
+            handle: 0,
+            pitch: 0,
+            size: 0,
+        };
+        drm_ioctl(fd, drm_iowr::<DrmModeCreateDumb>(0xB2), &mut create)
+            .map_err(|e| format!("CREATE_DUMB hatasi ({})", e))?;
+
+        let mut fb = DrmModeFbCmd {
+            fb_id: 0,
+            width: w,
+            height: h,
+            pitch: create.pitch,
+            bpp: 32,
+            depth: 24,
+            handle: create.handle,
+        };
+        if let Err(e) = drm_ioctl(fd, drm_iowr::<DrmModeFbCmd>(0xAE), &mut fb) {
+            let mut d = DrmModeDestroyDumb {
+                handle: create.handle,
+            };
+            let _ = drm_ioctl(fd, drm_iowr::<DrmModeDestroyDumb>(0xB4), &mut d);
+            return Err(format!("ADDFB hatasi ({})", e));
+        }
+
+        let mut map_req = DrmModeMapDumb {
+            handle: create.handle,
+            pad: 0,
+            offset: 0,
+        };
+        if let Err(e) = drm_ioctl(fd, drm_iowr::<DrmModeMapDumb>(0xB3), &mut map_req) {
+            let mut fb_id = fb.fb_id;
+            let _ = drm_ioctl(fd, drm_iowr::<u32>(0xAF), &mut fb_id);
+            let mut d = DrmModeDestroyDumb {
+                handle: create.handle,
+            };
+            let _ = drm_ioctl(fd, drm_iowr::<DrmModeDestroyDumb>(0xB4), &mut d);
+            return Err(format!("MAP_DUMB hatasi ({})", e));
+        }
+
+        let map_len = create.size as usize;
+        let ptr = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                map_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                map_req.offset as libc::off_t,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            let mut fb_id = fb.fb_id;
+            let _ = drm_ioctl(fd, drm_iowr::<u32>(0xAF), &mut fb_id);
+            let mut d = DrmModeDestroyDumb {
+                handle: create.handle,
+            };
+            let _ = drm_ioctl(fd, drm_iowr::<DrmModeDestroyDumb>(0xB4), &mut d);
+            return Err("DRM mmap basarisiz".into());
+        }
+
+        let mut set_crtc = DrmModeCrtc {
+            set_connectors_ptr: &conn_id as *const u32 as u64,
+            count_connectors: 1,
+            crtc_id,
+            fb_id: fb.fb_id,
+            x: 0,
+            y: 0,
+            gamma_size: 0,
+            mode_valid: 1,
+            mode,
+        };
+        if let Err(e) = drm_ioctl(fd, drm_iowr::<DrmModeCrtc>(0xA2), &mut set_crtc) {
+            unsafe {
+                libc::munmap(ptr, map_len);
+            }
+            let mut fb_id = fb.fb_id;
+            let _ = drm_ioctl(fd, drm_iowr::<u32>(0xAF), &mut fb_id);
+            let mut d = DrmModeDestroyDumb {
+                handle: create.handle,
+            };
+            let _ = drm_ioctl(fd, drm_iowr::<DrmModeDestroyDumb>(0xB4), &mut d);
+            if e.raw_os_error() == Some(libc::EACCES) {
+                return Err("DRM master izni reddedildi (baska bir grafik oturumu veya kmscon ekrani tutuyor; tty5 gibi klasik getty konsolunda dene)".into());
+            }
+            return Err(format!("SETCRTC hatasi ({})", e));
+        }
+
+        Ok(Self {
+            file,
+            ptr: ptr as *mut u8,
+            map_len,
+            w: w as usize,
+            h: h as usize,
+            pitch: create.pitch as usize,
+            handle: create.handle,
+            fb_id: fb.fb_id,
+            conn_id,
+            saved_crtc,
+        })
+    }
+
+    fn blit(&mut self, src: &[u32]) {
+        let row_bytes = self.w * 4;
+        for y in 0..self.h {
+            let dst_off = y * self.pitch;
+            if dst_off + row_bytes > self.map_len {
+                break;
+            }
+            let src_row = &src[y * self.w..(y + 1) * self.w];
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    src_row.as_ptr() as *const u8,
+                    self.ptr.add(dst_off),
+                    row_bytes,
+                );
+            }
+        }
+        // Intel i915 PSR panellerde ekrani aninda yenilemek icin DIRTYFB bildir
+        let mut dirty = DrmModeFbDirtyCmd {
+            fb_id: self.fb_id,
+            flags: 0,
+            color: 0,
+            num_clips: 0,
+            clips_ptr: 0,
+        };
+        let _ = drm_ioctl(
+            self.file.as_raw_fd(),
+            drm_iowr::<DrmModeFbDirtyCmd>(0xB1),
+            &mut dirty,
+        );
+    }
+}
+
+impl Drop for DrmScreen {
+    fn drop(&mut self) {
+        if self.saved_crtc.fb_id != 0 {
+            let mut restore = self.saved_crtc;
+            let conn = self.conn_id;
+            restore.set_connectors_ptr = &conn as *const u32 as u64;
+            restore.count_connectors = 1;
+            let _ = drm_ioctl(
+                self.file.as_raw_fd(),
+                drm_iowr::<DrmModeCrtc>(0xA2),
+                &mut restore,
+            );
+        }
+        unsafe {
+            libc::munmap(self.ptr as *mut libc::c_void, self.map_len);
+        }
+        let mut fb_id = self.fb_id;
+        let _ = drm_ioctl(self.file.as_raw_fd(), drm_iowr::<u32>(0xAF), &mut fb_id);
+        let mut destroy = DrmModeDestroyDumb {
+            handle: self.handle,
+        };
+        let _ = drm_ioctl(
+            self.file.as_raw_fd(),
+            drm_iowr::<DrmModeDestroyDumb>(0xB4),
+            &mut destroy,
+        );
+    }
+}
+
+// ==================== YEDEK: KLASIK /dev/fb0 ====================
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -70,7 +521,7 @@ struct FbFixScreenInfo {
     reserved: [u16; 2],
 }
 
-struct Framebuffer {
+struct LegacyFb {
     _file: fs::File,
     ptr: *mut u8,
     map_len: usize,
@@ -85,45 +536,28 @@ struct Framebuffer {
     blue: FbBitfield,
 }
 
-impl Framebuffer {
+impl LegacyFb {
     fn open() -> Result<Self, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/fb0")
-            .map_err(|e| {
-                format!(
-                    "/dev/fb0 acilamadi ({}). Kullaniciyi video grubuna ekle: sudo usermod -aG video $USER (ardindan yeniden oturum ac) veya sudo rtop dene.",
-                    e
-                )
-            })?;
-
+            .map_err(|e| format!("/dev/fb0 acilamadi ({})", e))?;
         let fd = file.as_raw_fd();
         let mut vinfo = MaybeUninit::<FbVarScreenInfo>::zeroed();
         let mut finfo = MaybeUninit::<FbFixScreenInfo>::zeroed();
-
         if unsafe { libc::ioctl(fd, 0x4600 as _, vinfo.as_mut_ptr()) } < 0 {
-            return Err("FBIOGET_VSCREENINFO ioctl basarisiz".into());
+            return Err("FBIOGET_VSCREENINFO basarisiz".into());
         }
         if unsafe { libc::ioctl(fd, 0x4602 as _, finfo.as_mut_ptr()) } < 0 {
-            return Err("FBIOGET_FSCREENINFO ioctl basarisiz".into());
+            return Err("FBIOGET_FSCREENINFO basarisiz".into());
         }
-
         let vinfo = unsafe { vinfo.assume_init() };
         let finfo = unsafe { finfo.assume_init() };
-
         if vinfo.bits_per_pixel != 32 && vinfo.bits_per_pixel != 16 {
-            return Err(format!(
-                "Desteklenmeyen renk derinligi: {} bpp",
-                vinfo.bits_per_pixel
-            ));
+            return Err(format!("Desteklenmeyen bpp: {}", vinfo.bits_per_pixel));
         }
-
         let map_len = finfo.smem_len as usize;
-        if map_len == 0 || vinfo.xres == 0 || vinfo.yres == 0 {
-            return Err("Gecersiz framebuffer boyutu".into());
-        }
-
         let ptr = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -135,9 +569,8 @@ impl Framebuffer {
             )
         };
         if ptr == libc::MAP_FAILED {
-            return Err("Framebuffer mmap basarisiz".into());
+            return Err("fb0 mmap basarisiz".into());
         }
-
         Ok(Self {
             _file: file,
             ptr: ptr as *mut u8,
@@ -155,50 +588,43 @@ impl Framebuffer {
     }
 
     fn blit(&mut self, src: &[u32]) {
-        let bytes_per_px = (self.bpp / 8) as usize;
-        let fast_xrgb = self.bpp == 32
+        let bpp_bytes = (self.bpp / 8) as usize;
+        let fast = self.bpp == 32
             && self.red.offset == 16
             && self.green.offset == 8
             && self.blue.offset == 0;
-
         for y in 0..self.h {
-            let row_off = (y + self.yoff) * self.line_len + self.xoff * bytes_per_px;
-            let row_bytes = self.w * bytes_per_px;
-            if row_off + row_bytes > self.map_len {
+            let off = (y + self.yoff) * self.line_len + self.xoff * bpp_bytes;
+            let row_bytes = self.w * bpp_bytes;
+            if off + row_bytes > self.map_len {
                 break;
             }
-            let src_row = &src[y * self.w..(y + 1) * self.w];
-            let dst_row = unsafe { self.ptr.add(row_off) };
-
-            if fast_xrgb {
+            let srow = &src[y * self.w..(y + 1) * self.w];
+            let drow = unsafe { self.ptr.add(off) };
+            if fast {
                 unsafe {
-                    ptr::copy_nonoverlapping(src_row.as_ptr() as *const u8, dst_row, row_bytes);
+                    ptr::copy_nonoverlapping(srow.as_ptr() as *const u8, drow, row_bytes);
                 }
             } else if self.bpp == 32 {
-                for (x, &px) in src_row.iter().enumerate() {
-                    let r = (px >> 16) & 0xFF;
-                    let g = (px >> 8) & 0xFF;
-                    let b = px & 0xFF;
-                    let val = (r << self.red.offset)
-                        | (g << self.green.offset)
-                        | (b << self.blue.offset);
+                for (x, &px) in srow.iter().enumerate() {
+                    let v = (((px >> 16) & 0xFF) << self.red.offset)
+                        | (((px >> 8) & 0xFF) << self.green.offset)
+                        | ((px & 0xFF) << self.blue.offset);
                     unsafe {
-                        ptr::write_unaligned(dst_row.add(x * 4) as *mut u32, val);
+                        ptr::write_unaligned(drow.add(x * 4) as *mut u32, v);
                     }
                 }
             } else {
-                let r_shift = 8u32.saturating_sub(self.red.length);
-                let g_shift = 8u32.saturating_sub(self.green.length);
-                let b_shift = 8u32.saturating_sub(self.blue.length);
-                for (x, &px) in src_row.iter().enumerate() {
-                    let r = ((px >> 16) & 0xFF) >> r_shift;
-                    let g = ((px >> 8) & 0xFF) >> g_shift;
-                    let b = (px & 0xFF) >> b_shift;
-                    let val = ((r << self.red.offset)
-                        | (g << self.green.offset)
-                        | (b << self.blue.offset)) as u16;
+                let rs = 8u32.saturating_sub(self.red.length);
+                let gs = 8u32.saturating_sub(self.green.length);
+                let bs = 8u32.saturating_sub(self.blue.length);
+                for (x, &px) in srow.iter().enumerate() {
+                    let v = ((((px >> 16) & 0xFF) >> rs) << self.red.offset
+                        | (((px >> 8) & 0xFF) >> gs) << self.green.offset
+                        | ((px & 0xFF) >> bs) << self.blue.offset)
+                        as u16;
                     unsafe {
-                        ptr::write_unaligned(dst_row.add(x * 2) as *mut u16, val);
+                        ptr::write_unaligned(drow.add(x * 2) as *mut u16, v);
                     }
                 }
             }
@@ -206,13 +632,44 @@ impl Framebuffer {
     }
 }
 
-impl Drop for Framebuffer {
+impl Drop for LegacyFb {
     fn drop(&mut self) {
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.map_len);
         }
     }
 }
+
+enum Screen {
+    Drm(DrmScreen),
+    Fb(LegacyFb),
+}
+
+impl Screen {
+    fn open() -> Result<Self, String> {
+        match DrmScreen::open() {
+            Ok(s) => Ok(Screen::Drm(s)),
+            Err(drm_err) => match LegacyFb::open() {
+                Ok(fb) => Ok(Screen::Fb(fb)),
+                Err(fb_err) => Err(format!("DRM ({}) | FB ({})", drm_err, fb_err)),
+            },
+        }
+    }
+    fn size(&self) -> (usize, usize) {
+        match self {
+            Screen::Drm(s) => (s.w, s.h),
+            Screen::Fb(s) => (s.w, s.h),
+        }
+    }
+    fn blit(&mut self, src: &[u32]) {
+        match self {
+            Screen::Drm(s) => s.blit(src),
+            Screen::Fb(s) => s.blit(src),
+        }
+    }
+}
+
+// ==================== HAM KLAVYE OKUYUCU ====================
 
 struct RawTermGuard {
     orig: Option<libc::termios>,
@@ -234,7 +691,7 @@ impl RawTermGuard {
         } else {
             None
         };
-        let _ = write!(io::stdout(), "\x1b[?25l\x1b[2J\x1b[H");
+        let _ = write!(io::stdout(), "\x1b[?25l");
         let _ = io::stdout().flush();
         Self { orig: saved }
     }
@@ -286,18 +743,9 @@ fn read_keys() -> Vec<KeyEv> {
     let mut i = 0;
     while i < slice.len() {
         match slice[i] {
-            0x03 => {
-                out.push(KeyEv::CtrlC);
-                i += 1;
-            }
-            b'\r' | b'\n' => {
-                out.push(KeyEv::Enter);
-                i += 1;
-            }
-            0x7f | 0x08 => {
-                out.push(KeyEv::Backspace);
-                i += 1;
-            }
+            0x03 => { out.push(KeyEv::CtrlC); i += 1; }
+            b'\r' | b'\n' => { out.push(KeyEv::Enter); i += 1; }
+            0x7f | 0x08 => { out.push(KeyEv::Backspace); i += 1; }
             0x1b => {
                 if i + 2 < slice.len() && slice[i + 1] == b'[' {
                     match slice[i + 2] {
@@ -320,20 +768,14 @@ fn read_keys() -> Vec<KeyEv> {
                             }
                             i += 4;
                         }
-                        _ => {
-                            out.push(KeyEv::Esc);
-                            i += 1;
-                        }
+                        _ => { out.push(KeyEv::Esc); i += 1; }
                     }
                 } else {
                     out.push(KeyEv::Esc);
                     i += 1;
                 }
             }
-            b if b >= 0x20 && b < 0x7f => {
-                out.push(KeyEv::Char(b as char));
-                i += 1;
-            }
+            b if b >= 0x20 && b < 0x7f => { out.push(KeyEv::Char(b as char)); i += 1; }
             _ => i += 1,
         }
     }
@@ -346,17 +788,18 @@ pub fn run(force_fb: bool) -> Result<(), String> {
             let t = tty.to_string_lossy();
             if t.starts_with("/dev/pts/") {
                 return Err(format!(
-                    "Bu konsol '{}' (muhtemelen kmscon) uzerinde calisiyor. kmscon ekran kontrolunu tuttugu icin /dev/fb0 ekranda gorunmez. Klasik bir TTY'ye (ornegin tty5) gec veya zorlamak icin 'rtop --fb' kullan.",
+                    "Bu konsol '{}' (muhtemelen kmscon) uzerinde calisiyor ve DRM ekran kontrolunu elinde tutuyor. Ctrl+Alt+F5 ile klasik tty5'e gec veya zorlamak icin 'rtop --fb' dene.",
                     t
                 ));
             }
         }
     }
 
-    let mut fb = Framebuffer::open()?;
+    let mut screen = Screen::open()?;
+    let (w, h) = screen.size();
     let _term = RawTermGuard::enter();
 
-    let mut backbuf = vec![0u32; fb.w * fb.h];
+    let mut backbuf = vec![0u32; w * h];
     let mut stats = SysStats::new();
     let grads = Gradients::default_btop();
 
@@ -430,8 +873,8 @@ pub fn run(force_fb: bool) -> Result<(), String> {
                 interval_ms,
                 status_msg: active_msg,
             };
-            draw::render(&mut backbuf, fb.w, fb.h, &stats, &grads, &ui, &mut scroll);
-            fb.blit(&backbuf);
+            draw::render(&mut backbuf, w, h, &stats, &grads, &ui, &mut scroll);
+            screen.blit(&backbuf);
             dirty = false;
         }
 
@@ -446,8 +889,7 @@ pub fn run(force_fb: bool) -> Result<(), String> {
             events: libc::POLLIN,
             revents: 0,
         };
-        let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-        if ready <= 0 {
+        if unsafe { libc::poll(&mut pfd, 1, wait_ms) } <= 0 {
             continue;
         }
 
